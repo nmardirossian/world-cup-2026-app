@@ -456,6 +456,88 @@ def bracket_view(username: str) -> None:
         st.rerun()
 
 
+def _match_status(
+    predicted: tuple[int, int] | None, actual: tuple[int, int] | None
+) -> tuple[str, str, str]:
+    """(label, color, icon) describing a match's outcome for the user.
+
+    Colors are Streamlit colored-markdown names. Pure/read-only — never writes."""
+    if actual is None:
+        return "Pending", "gray", "⏳"
+    if predicted is None:
+        return "No prediction", "red", "❌"
+    pts = score_points(predicted, actual)
+    if pts == 4:
+        return "Exact result", "green", "✅"
+    if pts > 0:
+        return "Partial points", "orange", "🟡"
+    return "Incorrect", "red", "❌"
+
+
+def _group_sort_key(group: str) -> tuple[int, str]:
+    """Order groups naturally, pushing blank/ungrouped to the end."""
+    return (1, "") if not group else (0, group)
+
+
+def tournament_view(username: str) -> None:
+    """Visual, tournament-native overview of group-stage progress.
+
+    Read-only: pulls from load_matches/load_predictions and never writes to the
+    sheet, so it behaves identically before and after the edit lock."""
+    st.subheader("Tournament View")
+    matches = load_matches()
+    preds = load_predictions()
+    user_preds = preds[preds["Username"] == username].set_index("Match_ID")["Predicted_Result"]
+
+    if matches.empty:
+        st.info("No matches scheduled yet.")
+        return
+
+    # High-level progress metrics.
+    total = len(matches)
+    completed = sum(1 for r in matches["Actual_Result"] if parse_score(r))
+    submitted = sum(1 for mid in matches["Match_ID"] if parse_score(user_preds.get(mid, "")))
+    points = 0
+    for _, m in matches.iterrows():
+        actual = parse_score(m["Actual_Result"])
+        if actual is not None:
+            points += score_points(parse_score(user_preds.get(m["Match_ID"], "")), actual)
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Matches completed", f"{completed} / {total}")
+    c2.metric("Your predictions", f"{submitted} / {total}")
+    c3.metric("Your points so far", points)
+
+    st.divider()
+
+    # One bordered card per group, in natural group order.
+    group_order = sorted(matches["Group"].unique(), key=_group_sort_key)
+    for group in group_order:
+        group_matches = matches[matches["Group"] == group]
+        label = group if group else "Ungrouped"
+        with st.container(border=True):
+            st.markdown(f"### {label}")
+            for _, m in group_matches.iterrows():
+                predicted = parse_score(user_preds.get(m["Match_ID"], ""))
+                actual = parse_score(m["Actual_Result"])
+                pred_str = f"{predicted[0]}-{predicted[1]}" if predicted else "—"
+                actual_str = f"{actual[0]}-{actual[1]}" if actual else "—"
+                status_label, color, icon = _match_status(predicted, actual)
+
+                matchup, pred_col, actual_col, status_col = st.columns([3, 2, 2, 3])
+                matchup.markdown(f"**{m['Team_A']}** vs **{m['Team_B']}**")
+                pred_col.markdown(f"Predicted: `{pred_str}`")
+                actual_col.markdown(f"Actual: `{actual_str}`")
+                if actual is None:
+                    status_col.markdown(f":{color}[{icon} {status_label}]")
+                else:
+                    pts = score_points(predicted, actual)
+                    plural = "" if pts == 1 else "s"
+                    status_col.markdown(
+                        f":{color}[{icon} {status_label}] · **{pts}** pt{plural}"
+                    )
+
+
 def all_brackets_view(username: str) -> None:
     """Wide read-only matrix of everyone's predictions, available after lock."""
     st.subheader("All Brackets")
@@ -707,7 +789,7 @@ def main() -> None:
             )
 
     locked = is_locked()
-    tab_names = ["My Bracket"]
+    tab_names = ["My Bracket", "Tournament View"]
     if locked:
         tab_names.append("All Brackets")
     tab_names += ["Leaderboard", "My Results"]
@@ -717,6 +799,8 @@ def main() -> None:
 
     with tabs["My Bracket"]:
         bracket_view(user)
+    with tabs["Tournament View"]:
+        tournament_view(user)
     if "All Brackets" in tabs:
         with tabs["All Brackets"]:
             all_brackets_view(user)
